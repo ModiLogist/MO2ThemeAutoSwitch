@@ -31,11 +31,10 @@ DEBUG_LOG_PATH = ""
 
 # ---- DO NOT EDIT BELOW THIS LINE ----
 import os.path
-import re
 import datetime
 import winreg
 from PyQt6.QtCore import QTimer
-from PyQt6.QtWidgets import QApplication
+from PyQt6.QtWidgets import QApplication, QStyleFactory
 
 import mobase
 
@@ -50,6 +49,7 @@ class AutoThemeSwitch(mobase.IPlugin):
         self._last_mode_light = None
         self._stylesheet_dir = None
         self._debug_log_path = None
+        self._default_style_name = None
 
     def _debug_log(self, msg: str, is_first : bool = False):
         if self._debug_log_path is None:
@@ -77,40 +77,13 @@ class AutoThemeSwitch(mobase.IPlugin):
             return True
 
 
-    @staticmethod
-    def _load_qss(path) -> str:
-        if path is None:
-            return ""  # empty stylesheet = MO2's default look, nothing custom applied
-        try:
-            with open(path, "r", encoding="utf-8") as f:
-                return f.read()
-        except OSError as e:
-            return f"/* auto_theme_switch: failed to load {path}: {e} */"
-
-    @staticmethod
-    def _resolve_relative_urls(qss_text: str, base_dir: str) -> str:
-        base_dir_qt = base_dir.replace("\\", "/")
-
-        def _replace(match: re.Match) -> str:
-            raw_path = match.group(1).strip().strip('"').strip("'")
-            # Leave already-absolute paths, qrc:, and http(s): references alone
-            if (
-                raw_path.startswith(("qrc:", "http:", "https:", "/"))
-                or re.match(r"^[a-zA-Z]:[/\\]", raw_path)  # e.g. C:/... or C:\...
-            ):
-                return match.group(0)
-            absolute = f"{base_dir_qt}/{raw_path}"
-            return f'url("{absolute}")'
-
-        return re.sub(r"url\(([^)]+)\)", _replace, qss_text)
-        
-
     def init(self, organizer: mobase.IOrganizer) -> bool:        
         self._app = QApplication.instance()
         if isinstance(self._app, QApplication):            
             self._organizer = organizer        
             organizer.onUserInterfaceInitialized(self._on_ui_initialized)
             self._mainDir = self._app.applicationDirPath()
+            self._default_style_name = self._app.style().objectName()
             self._stylesheet_dir = QSS_FOLDER if QSS_FOLDER is not None and len(QSS_FOLDER) > 0 else os.path.join(self._mainDir, "stylesheets")
             self._debug_log_path = None if DEBUG_LOG_PATH is None else DEBUG_LOG_PATH if len(DEBUG_LOG_PATH) > 0 else os.path.join(self._mainDir, "logs", "auto_theme_switch_debug.log")
             self._debug_log("init() finished successfully: plugin starting up", is_first=True)
@@ -137,13 +110,27 @@ class AutoThemeSwitch(mobase.IPlugin):
         self._last_mode_light = is_light
         qss_filename = LIGHT_MODE_QSS if is_light else DARK_MODE_QSS
         qss_path = None if (qss_filename is None or self._stylesheet_dir is None) else os.path.join(self._stylesheet_dir, qss_filename)
-        stylesheet = self._load_qss(qss_path)
-        if qss_path is not None:
-            stylesheet = self._resolve_relative_urls(stylesheet, os.path.dirname(qss_path))
-        self._debug_log(f"applying stylesheet from {qss_path} ({len(stylesheet)} chars)")
 
         if isinstance(self._app, QApplication):
-            self._app.setStyleSheet(stylesheet)
+            if qss_path is None:
+                # No custom theme for this mode - restore the original base style
+                # and clear the stylesheet override.
+                self._debug_log(f"restoring default style '{self._default_style_name}', clearing stylesheet")
+                if self._default_style_name:
+                    self._app.setStyle(QStyleFactory.create(self._default_style_name))
+                self._app.setStyleSheet("")
+            else:
+                # Best-effort match to MO2's own updateStyle(): switch to a base
+                # QStyle (Fusion is the common choice for custom dark Qt themes,
+                # though we can't replicate MO2's own ProxyStyle wrapper or its
+                # exact base-style-detection logic since that's private C++ code)
+                # then load the stylesheet via the file:/// form, so Qt resolves
+                # any relative url(...) icon references itself, relative to the
+                # .qss file's own folder.
+                self._debug_log(f"switching to Fusion base style + stylesheet from {qss_path}")
+                self._app.setStyle(QStyleFactory.create("Fusion"))
+                qss_url = "file:///" + qss_path.replace("\\", "/")
+                self._app.setStyleSheet(qss_url)
         else:
             self._debug_log("WARNING: no QApplication instance found")
 
