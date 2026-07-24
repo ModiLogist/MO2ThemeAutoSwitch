@@ -31,6 +31,7 @@ DEBUG_LOG_PATH = ""
 
 # ---- DO NOT EDIT BELOW THIS LINE ----
 import os.path
+import re
 import datetime
 import winreg
 from PyQt6.QtCore import QTimer
@@ -85,6 +86,23 @@ class AutoThemeSwitch(mobase.IPlugin):
                 return f.read()
         except OSError as e:
             return f"/* auto_theme_switch: failed to load {path}: {e} */"
+
+    @staticmethod
+    def _resolve_relative_urls(qss_text: str, base_dir: str) -> str:
+        base_dir_qt = base_dir.replace("\\", "/")
+
+        def _replace(match: re.Match) -> str:
+            raw_path = match.group(1).strip().strip('"').strip("'")
+            # Leave already-absolute paths, qrc:, and http(s): references alone
+            if (
+                raw_path.startswith(("qrc:", "http:", "https:", "/"))
+                or re.match(r"^[a-zA-Z]:[/\\]", raw_path)  # e.g. C:/... or C:\...
+            ):
+                return match.group(0)
+            absolute = f"{base_dir_qt}/{raw_path}"
+            return f'url("{absolute}")'
+
+        return re.sub(r"url\(([^)]+)\)", _replace, qss_text)
         
 
     def init(self, organizer: mobase.IOrganizer) -> bool:        
@@ -120,6 +138,8 @@ class AutoThemeSwitch(mobase.IPlugin):
         qss_filename = LIGHT_MODE_QSS if is_light else DARK_MODE_QSS
         qss_path = None if (qss_filename is None or self._stylesheet_dir is None) else os.path.join(self._stylesheet_dir, qss_filename)
         stylesheet = self._load_qss(qss_path)
+        if qss_path is not None:
+            stylesheet = self._resolve_relative_urls(stylesheet, os.path.dirname(qss_path))
         self._debug_log(f"applying stylesheet from {qss_path} ({len(stylesheet)} chars)")
 
         if isinstance(self._app, QApplication):
